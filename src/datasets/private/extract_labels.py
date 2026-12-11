@@ -1,15 +1,26 @@
 """AF, AFL, and SINUS rules for the TinyAF MGB cohort.
 
-``classify`` accepts one selected interpretation and returns nullable labels and
-evidence states. Source selection, eligibility, and Parquet I/O belong to the
-stage-4 caller, which remains to be implemented. Keep original text separately;
-absence of AF does not imply positive SINUS.
+Call ``classify(text)`` with the interpretation text for one ECG, or ``None``
+when no interpretation is available. It returns a dictionary containing:
 
-Processing order: normalize report formatting, find rhythm mentions in clauses,
-assign each mention a context state, and combine those states into nullable
-labels. Regexes identify mentions and context; the functions below define their
-precedence. Prefix patterns are applied to text before a mention and suffix
-patterns to text after it, so their end/start anchors limit the modifier's scope.
+- ``AF``, ``AFL``, ``SINUS``, and ``AF_OR_AFL``: each is ``True``, ``False``, or
+  ``None`` (unknown).
+- ``reason``: a description of the overall result, such as missing text or
+  an indeterminate label.
+- ``evidence``: how each mention of a rhythm was understood, such as positive,
+  negative, uncertain, or historical. For example, "possible AF" supplies
+  uncertain evidence for AF.
+
+The function processes the text in four steps:
+
+1. Clean up formatting, repair selected line breaks, and remove signing text.
+2. Split the text into clauses and find mentions of AF, AFL, and sinus rhythm.
+3. Read the surrounding words to determine what each mention means for the
+   current ECG: for example, "no AF", "possible AF", and "history of AF" have
+   different meanings.
+4. Combine the evidence into a label for each rhythm, then compute AF_OR_AFL.
+   SINUS needs its own affirmative evidence; a negative AF label does not
+   establish sinus rhythm.
 """
 
 import re
@@ -74,9 +85,7 @@ UNCERTAIN_PREFIX = re.compile(
     r"(?:\b(?:cannot\s+(?:exclude|rule\s+out)"
     r"|can\s+not\s+(?:exclude|rule\s+out)|could\s+be|may\s+be|might\s+be"
     r"|possible|possibly|suggestive\s+of|suspicious\s+for|suspected"
-    r"|rule\s+out|r/o|questionable|question\s+of)\s+|\?\s*)"
-    + MODIFIER
-    + r"$",
+    r"|rule\s+out|r/o|questionable|question\s+of)\s+|\?\s*)" + MODIFIER + r"$",
     re.I,
 )
 
@@ -91,9 +100,7 @@ UNCERTAIN_SUFFIX = re.compile(
 # Uncertainty is checked first so "cannot exclude" is not treated as absence.
 NEGATIVE_PREFIX = re.compile(
     r"\b(?:no(?:\s+evidence)?(?:\s+of)?|without|absence\s+of"
-    r"|negative\s+for|not(?:\s+in)?)\s+"
-    + MODIFIER
-    + r"$",
+    r"|negative\s+for|not(?:\s+in)?)\s+" + MODIFIER + r"$",
     re.I,
 )
 
@@ -165,10 +172,8 @@ def nullable_or(af, afl):
     return None
 
 
-# Source-context safeguards added after reviewing the actual report templates.
-# DX/Diagnosis headers are context, not current-rhythm interpretation. classify()
-# ignores these clauses; a report consisting only of headers remains unknown.
-# Direct mention-context calls identify them with the context_only state.
+# Treat DX/Diagnosis headers are context, not current-rhythm interpretation.
+# classify() ignores these clauses.
 CONTEXT_HEADER = re.compile(r"^\s*(?:dx|diagnosis)\s*:", re.I)
 
 # Explicit indication/history headers classify the whole clause as historical.
@@ -299,7 +304,9 @@ def state_for_mention(clause, start, end):
         return "historical"
     if CONTEXT_HEADER.search(clause):
         return "context_only"
-    if HISTORICAL_CLAUSE_PREFIX.search(clause) and not CURRENT_TRANSITION.search(left):
+    if HISTORICAL_CLAUSE_PREFIX.search(
+        clause
+    ) and not CURRENT_TRANSITION.search(left):
         return "historical"
     if HISTORY_PREFIX.search(left) or PRIOR_SUFFIX.search(right):
         return "historical"
@@ -333,10 +340,9 @@ def is_context_only_clause(clause, states):
     """
     if CONTEXT_HEADER.search(clause) or HISTORICAL_HEADER.search(clause):
         return True
-    if (
-        HISTORICAL_CLAUSE_PREFIX.search(clause)
-        and not CURRENT_TRANSITION.search(clause)
-    ):
+    if HISTORICAL_CLAUSE_PREFIX.search(
+        clause
+    ) and not CURRENT_TRANSITION.search(clause):
         return True
     return bool(states) and all(state == "historical" for state in states)
 
@@ -352,8 +358,8 @@ def has_alternative_neighbor(clause, start, end, mentions):
     before = [m for m in mentions if m.end() <= start]
     after = [m for m in mentions if m.start() >= end]
     return bool(
-        (before and ALTERNATIVE_LINK.search(clause[before[-1].end():start]))
-        or (after and ALTERNATIVE_LINK.search(clause[end:after[0].start()]))
+        (before and ALTERNATIVE_LINK.search(clause[before[-1].end() : start]))
+        or (after and ALTERNATIVE_LINK.search(clause[end : after[0].start()]))
     )
 
 
@@ -363,8 +369,6 @@ def classify(text):
     Parameters
     ----------
     text : str or None
-        MD interpretation, or PC fallback, already selected by the caller.
-        This function does not choose a source or read patient records.
 
     Returns
     -------
@@ -373,15 +377,19 @@ def classify(text):
         reason; and evidence mapping each individual label to mention states.
         Evidence contains states, not source-text spans or patient identifiers.
 
-    DX/Diagnosis header clauses are ignored. Missing/empty text, a context-only
-    report, or an explicit current-unusable
-    rhythm statement yields four unknown labels. Historical unusable-rhythm
-    statements do not override a usable current interpretation.
-    Positive/negative contradictions make the affected label unknown; otherwise
-    positive evidence wins over uncertain or context-only mentions. Without
-    positive evidence, uncertainty stays unknown. Negative evidence wins over
-    context-only mentions. Historical/absent mentions in a usable interpretation
-    yield false. SINUS is evaluated separately, never inferred from negative AF/AFL.
+    Notes
+    -------
+    - DX/Diagnosis header clauses are ignored.
+    - Missing/empty text, a context-only report, or an explicit current-unusable
+      rhythm statement yields four unknown labels.
+    - Historical unusable-rhythm statements do not override a usable current
+      interpretation.
+    - Positive/negative contradictions make the affected label unknown; otherwise
+      positive evidence wins over uncertain or context-only mentions.
+    - Without positive evidence, uncertainty stays unknown.
+    - Negative evidence wins over context-only mentions.
+    - Historical/absent mentions in a usable interpretation yield false.
+    - SINUS is evaluated separately, never inferred from negative AF/AFL.
     """
     if text is None or not text.strip():
         return dict(
@@ -431,7 +439,8 @@ def classify(text):
         clause_states = []
         combined = list(COMBINED_AF_AFL.finditer(clause))
         mentions = sorted(
-            list(ANY_RHYTHM.finditer(clause)) + list(OTHER_RHYTHM.finditer(clause)),
+            list(ANY_RHYTHM.finditer(clause))
+            + list(OTHER_RHYTHM.finditer(clause)),
             key=lambda m: m.start(),
         )
         for key, pattern in LEXICONS.items():
