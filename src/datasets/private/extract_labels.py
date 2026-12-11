@@ -26,7 +26,7 @@ The function processes the text in four steps:
 import re
 
 # Identifies this rule definition; update when labeling behavior changes.
-RULE_VERSION = "2026-12-10.1"
+RULE_VERSION = "2026-12-10.2"
 
 # AF names, abbreviations, including "fibrilation".
 # Word boundaries keep short abbreviations from matching inside other words.
@@ -66,8 +66,31 @@ CLAUSES = re.compile(r"[;\n.!]+")
 # Start of the signing/confirmation footer; normalize_text discards it and all
 # following text so signer information does not become rhythm evidence.
 FOOTER = re.compile(
-    r"\b(?:confirmed|electronically\s+signed|interpreted|reviewed|signed)\s+by\b",
+    r"\b(?:(?:confirmed|reconfirmed|electronically(?:\s+signed)?"
+    r"|interpreted|reviewed|signed)\s+by"
+    r"|electronically\s+signed\s+in\s+muse\s+system)\b",
     re.I,
+)
+
+# Administrative lines usually provide location/referrer details, not findings.
+# normalize_text removes them before clause splitting, unless the same line also
+# contains a recognized rhythm: some reports append findings to a referrer line.
+ADMIN_HEADER_LINE = re.compile(
+    r"^[ \t]*(?:(?:loc(?:ation)?|ref|cardiology\s+fellow)[ \t]*:[^\n]*"
+    r"|acc[ \t]*\d+\b[^\n]*)$",
+    re.I | re.M,
+)
+
+# A comparison heading ending at its date/time has no finding of its own.
+# Keep comparison lines with an actual statement, including an asserted rhythm.
+COMPARISON_HEADER_LINE = re.compile(
+    r"^[ \t]*(?:when[ \t]+)?compared[ \t]+with[ \t]+"
+    r"(?:(?:the|last|previous)[ \t]+)*(?:ecg|tracing|recording)"
+    r"(?:[ \t]+of)?[ \t]*"
+    r"(?:\d{1,2}[-/](?:\d{1,2}|[a-z]{3})[-/]\d{2,4}"
+    r"(?:[ \t]+\d{1,2}:\d{2}(?::\d{2})?)?)?"
+    r"[ \t]*(?:\(unconfirmed\))?[ \t]*,?[ \t]*$",
+    re.I | re.M,
 )
 
 # Optional modifiers between a context cue and a rhythm name. Probable/probably/
@@ -118,15 +141,22 @@ HISTORY_PREFIX = re.compile(
 
 # The named rhythm ended or was replaced, e.g. "AF has resolved" or "AF replaced
 # by sinus rhythm". These suffixes contribute negative current-rhythm evidence.
+# "No longer with" describes a change in an accompanying finding, not rhythm loss.
 RESOLVED_SUFFIX = re.compile(
     r"^\s*(?:(?:has|have|is|was)\s+)?(?:resolved|disappeared"
-    r"|no\s+longer(?:\s+present)?|replaced\s+by|been\s+replaced\s+by)\b",
+    r"|no\s+longer(?!\s+with\b)(?:\s+present)?"
+    r"|replaced\s+by|been\s+replaced\s+by)\b",
     re.I,
 )
 
 # A mention following "replaced/replaces" names the old rhythm: in "sinus rhythm
-# has replaced AF", this matches the prefix before AF, not before sinus rhythm.
-REPLACED_PREFIX = re.compile(r"\b(?:replaced|replaces)\s+(?:the\s+)?$", re.I)
+# has replaced possible AF", AF refers to the replaced rhythm even when its
+# earlier identification was uncertain. Modifiers may precede the rhythm name.
+REPLACED_PREFIX = re.compile(
+    r"\b(?:replaced|replaces)\s+(?:the\s+)?"
+    r"(?:(?:possible|possibly|suspected)\s+)?" + MODIFIER + r"$",
+    re.I,
+)
 
 # A mention that replaces another rhythm, is now present, or is unchanged is
 # current positive evidence, including within a comparison statement.
@@ -263,19 +293,58 @@ REPLACEMENT_WRAP = re.compile(
     r"\b(replaced|replaces)\s*\n\s*(?=atrial|sinus|af)", re.I
 )
 
+# Preserve resolution attached to a rhythm across a line break, such as
+# "ATRIAL FIBRILLATION\nHAS DISAPPEARED", before clause segmentation.
+RESOLUTION_WRAP = re.compile(
+    r"(" + ANY_RHYTHM.pattern + r")\s*\n\s*"
+    r"((?:(?:has|have|is|was)\s+)?(?:resolved|disappeared"
+    r"|no\s+longer(?:\s+present)?|replaced\s+by|been\s+replaced\s+by))\b",
+    re.I,
+)
+
+
+def select_interpretation(diagnosis_md, diagnosis_pc):
+    """Return the original interpretation text and its source, preferring MD.
+
+    Blank or signing-only fields are unavailable, so PC may fill those MD gaps.
+    An uncertain or undetermined MD interpretation is still selected; it does
+    not permit fallback to a more definite PC interpretation. Return
+    ``(None, None)`` when neither source contains text beyond signing metadata.
+    """
+    for source, text in (
+        ("diagnosis_md", diagnosis_md),
+        ("diagnosis_pc", diagnosis_pc),
+    ):
+        if text is not None and FOOTER.split(text, maxsplit=1)[0].strip(
+            " \t\r\n;.!"
+        ):
+            return text, source
+    return None, None
+
 
 def normalize_text(text):
     """Prepare one report string for mention detection without changing its case.
 
-    Remove signing/confirmation text, normalize carriage returns and "vs.", and
-    repair the specific line wraps described above. Other clause boundaries are
-    retained. Callers must preserve the original interpretation separately.
+    Remove signing text and administrative/comparison headings, normalize
+    carriage returns and "vs.", and repair the specific line wraps above.
+    Other clause boundaries remain. Preserve the original text separately.
     """
     text = FOOTER.split(text, maxsplit=1)[0].replace("\r", "\n")
+    text = ADMIN_HEADER_LINE.sub(
+        lambda match: match.group(0)
+        if ANY_RHYTHM.search(match.group(0)) or OTHER_RHYTHM.search(match.group(0))
+        else "",
+        text,
+    )
+    text = COMPARISON_HEADER_LINE.sub("", text)
     text = re.sub(r"\bvs\.", "versus", text, flags=re.I)
     text = WORD_WRAP.sub(r"\1 \2", text)
     text = PREFIX_WRAP.sub(r"\1 ", text)
-    return REPLACEMENT_WRAP.sub(r"\1 ", text)
+    text = REPLACEMENT_WRAP.sub(r"\1 ", text)
+    return RESOLUTION_WRAP.sub(
+        lambda match: match.group(1) + " " + re.sub(r"\s+", " ", match.group(2)),
+        text,
+    )
 
 
 def state_for_mention(clause, start, end):
@@ -295,6 +364,8 @@ def state_for_mention(clause, start, end):
         Local prefix/suffix checks inspect at most 120 characters on each side.
 
     Header/history rules take precedence over local uncertainty and negation.
+    A resolved or replaced rhythm is negative even if its prior identification
+    was uncertain, as in "sinus rhythm has replaced possible atrial flutter".
     Explicit current-rhythm cues take precedence over prior-record attribution.
     An otherwise unqualified mention defaults to positive evidence; classify()
     combines it with the other mentions before assigning a final label.
@@ -310,10 +381,10 @@ def state_for_mention(clause, start, end):
         return "historical"
     if HISTORY_PREFIX.search(left) or PRIOR_SUFFIX.search(right):
         return "historical"
-    if UNCERTAIN_PREFIX.search(left) or UNCERTAIN_SUFFIX.search(right):
-        return "uncertain"
     if RESOLVED_SUFFIX.search(right) or REPLACED_PREFIX.search(left):
         return "negative"
+    if UNCERTAIN_PREFIX.search(left) or UNCERTAIN_SUFFIX.search(right):
+        return "uncertain"
     if (
         NEGATIVE_PREFIX.search(left)
         or NEGATIVE_SUFFIX.search(right)

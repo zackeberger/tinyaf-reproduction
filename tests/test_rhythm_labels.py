@@ -6,7 +6,7 @@ set or a direct test of every nullable-OR combination.
 
 import pytest
 
-from src.datasets.private.extract_labels import classify
+from src.datasets.private.extract_labels import classify, select_interpretation
 
 
 # Expected tuple order: AF, AFL, SINUS.
@@ -229,6 +229,69 @@ CASES = [
     ("AF/AFL versus sinus rhythm", (None, None, None)),
     ("Junctional rhythm versus AF/AFL", (None, None, False)),
     ("AF/AFL versus SVT", (None, None, False)),
+    ("Electronically Signed in MUSE system.", (None, None, None)),
+    (
+        "Electronically Signed in MUSE system.\nConfirmed by TEST",
+        (None, None, None),
+    ),
+    ("Electronically by TEST", (None, None, None)),
+    ("Reconfirmed by TEST", (None, None, None)),
+    ("ACC 1 ........... DR. TEST\nConfirmed by TEST", (None, None, None)),
+    ("Accelerated junctional rhythm", (False, False, False)),
+    ("REF: TEST, M.D. Normal sinus rhythm", (False, False, True)),
+    ("REF: TEST, M.D. Possible AF", (None, False, False)),
+    ("REF: TEST, M.D. Junctional rhythm", (False, False, False)),
+    (
+        "Normal sinus rhythm\nElectronically Signed in MUSE system.",
+        (False, False, True),
+    ),
+    (
+        "Normal sinus rhythm\nAtrial fibrillation\nHAS DISAPPEARED",
+        (False, False, True),
+    ),
+    (
+        "Normal sinus rhythm\nAtrial flutter\nHAS DISAPPEARED",
+        (False, False, True),
+    ),
+    (
+        "Atrial flutter\nHAS BEEN REPLACED BY sinus bradycardia",
+        (False, False, True),
+    ),
+    (
+        "Atrial fibrillation\nHAS\nDISAPPEARED. Normal sinus rhythm",
+        (False, False, True),
+    ),
+    (
+        "Probably normal sinus rhythm\n"
+        "Sinus rhythm has replaced possible atrial flutter",
+        (False, False, True),
+    ),
+    (
+        "Atrial fibrillation has replaced probable atrial flutter",
+        (True, False, False),
+    ),
+    ("Possible AF has resolved. Sinus rhythm", (False, False, True)),
+    (
+        "Sinus bradycardia\nSinus rhythm is no longer with second-degree SA block",
+        (False, False, True),
+    ),
+    ("Sinus rhythm is no longer with complete heart block", (False, False, True)),
+    ("Sinus rhythm is no longer present", (False, False, False)),
+    (
+        "LOC: TEST\nDX: AF\nREF: TEST, M.D.\n"
+        "When compared with ECG of 01-JAN-2000 12:00,\n"
+        "Electronically Signed in MUSE system.",
+        (None, None, None),
+    ),
+    (
+        "LOC: TEST\nREF: TEST\nNormal sinus rhythm\n"
+        "When compared with ECG of 01-JAN-2000 12:00,",
+        (False, False, True),
+    ),
+    (
+        "Compared with the previous ECG of 1/2/2000, AF",
+        (True, False, False),
+    ),
 ]
 
 
@@ -241,3 +304,32 @@ def test_reviewed_rhythm_cases(text, expected):
         assert actual["AF_OR_AFL"] is None
     if True in expected[:2]:
         assert actual["AF_OR_AFL"] is True
+
+
+@pytest.mark.parametrize(
+    "md, pc, expected_source",
+    [
+        (
+            "Electronically Signed in MUSE system.",
+            "Atrial fibrillation",
+            "diagnosis_pc",
+        ),
+        ("Confirmed by TEST", "Normal sinus rhythm", "diagnosis_pc"),
+        (None, "Atrial flutter", "diagnosis_pc"),
+        (" ", "Normal sinus rhythm", "diagnosis_pc"),
+        ("Normal sinus rhythm", "Atrial fibrillation", "diagnosis_md"),
+        ("Possible AF", "Normal sinus rhythm", "diagnosis_md"),
+        ("Current undetermined rhythm", "Normal sinus rhythm", "diagnosis_md"),
+        ("DX: AF", "Normal sinus rhythm", "diagnosis_md"),
+        ("Electronically Signed in MUSE system.", "Confirmed by TEST", None),
+        (None, None, None),
+    ],
+)
+def test_interpretation_source_selection(md, pc, expected_source):
+    """Signing-only text permits fallback; uncertain MD findings retain priority."""
+    text, source = select_interpretation(md, pc)
+    assert source == expected_source
+    if source is None:
+        assert text is None
+    else:
+        assert text == {"diagnosis_md": md, "diagnosis_pc": pc}[source]

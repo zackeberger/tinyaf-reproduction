@@ -240,7 +240,7 @@ pass; otherwise set it to `False` and record all applicable `exclusion_reasons`.
 | Output field(s) | Source / how populated |
 |---|---|
 | `ecg_key` | Copied unchanged from stage 1. |
-| `diagnosis_source` | `diagnosis_md` when nonblank; otherwise `diagnosis_pc`; null if neither is usable. |
+| `diagnosis_source` | Prefer `diagnosis_md`; fall back to `diagnosis_pc` when MD is blank or contains only signing/confirmation text. Apply the same availability check to PC; null if neither is usable. An uncertain or undetermined MD interpretation retains priority and does not permit fallback. |
 | `AF` | Apply the AF rules to the selected diagnosis. |
 | `AFL` | Apply the AFL rules to the selected diagnosis. |
 | `AF_OR_AFL` | Nullable logical OR: true if either `AF` or `AFL` is true; false if both are false; null otherwise. |
@@ -249,8 +249,8 @@ pass; otherwise set it to `False` and record all applicable `exclusion_reasons`.
 
 **Notes**
 
-Apply the versioned rhythm-label extractor's `classify` function to the selected
-interpretation. Its comments and docstrings, together with the
+Use the versioned extractor's `select_interpretation` function to choose the text
+and source, then apply `classify`. Its comments and docstrings, together with the
 [regression cases](../tests/test_rhythm_labels.py), define the labeling rules.
 Record its `RULE_VERSION` in configuration and `summary.json`.
 
@@ -482,9 +482,10 @@ contents as `config.snapshot.json`.
 The rhythm rules are in
 [src/datasets/private/extract_labels.py](../src/datasets/private/extract_labels.py),
 with regression cases in [tests/test_rhythm_labels.py](../tests/test_rhythm_labels.py).
+A real-report sanity check compared both extractors on
+40,000 reports and prompted corrections in rule version `2026-12-10.2`.
 The remaining label work is to implement the stage-4 table input/output and
-eligibility handling, and check representative BWH/MGH interpretations before
-freezing the rule version.
+eligibility handling.
 
 During extraction, report null counts/rates by hospital for all four labels,
 separating missing text, skipped/failed extraction, and ambiguity among evaluated
