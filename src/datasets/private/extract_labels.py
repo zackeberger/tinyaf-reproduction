@@ -569,3 +569,70 @@ def classify(text):
     )
     labels["evidence"] = evidence
     return labels
+
+
+def label_row(ecg, identity):
+    """Stage-4 adapter; preserve the reviewed single-interpretation rules."""
+    row = dict(ecg_key=ecg["ecg_key"], diagnosis_source=None, AF=None, AFL=None,
+               AF_OR_AFL=None, SINUS=None, label_extraction_status="skipped")
+    if not identity["patient_metadata_eligible"]:
+        return row
+    text, source = select_interpretation(ecg["diagnosis_md"], ecg["diagnosis_pc"])
+    result = classify(text)
+    row["diagnosis_source"] = source
+    for label in ("AF", "AFL", "AF_OR_AFL", "SINUS"):
+        row[label] = result[label]
+    if result["reason"] == "missing_interpretation":
+        status = "missing_interpretation"
+    else:
+        status = "partial_ambiguous" if any(row[label] is None for label in ("AF", "AFL", "AF_OR_AFL", "SINUS")) else "successful"
+    row["label_extraction_status"] = status
+    return row
+
+
+def run(root, config_path="config.json"):
+    from . import common as c
+    from collections import Counter
+    import pyarrow as pa
+
+    schema = pa.schema([("ecg_key", pa.string()), ("diagnosis_source", pa.string()),
+                        *((name, pa.bool_()) for name in ("AF", "AFL", "AF_OR_AFL", "SINUS")),
+                        ("label_extraction_status", pa.string())])
+    with c.stage_run(root, config_path, 4, [1, 3]) as (config, info):
+        if config["label_rule_version"] != RULE_VERSION:
+            raise ValueError("configured label rule version differs from code")
+        info.update(rule_version=RULE_VERSION, hospitals={})
+        for hospital in c.HOSPITALS:
+            statuses, sources = Counter(), Counter()
+            nulls = {name: Counter() for name in ("AF", "AFL", "AF_OR_AFL", "SINUS")}
+            def records():
+                for ecg, identity in c.joined_rows(root, hospital, [1, 3], {
+                    1: ["ecg_key", "relative_path", "ecg_group", "diagnosis_md", "diagnosis_pc"],
+                    3: ["ecg_key", "patient_metadata_eligible"],
+                }):
+                    try:
+                        row = label_row(ecg, identity)
+                    except Exception as exc:
+                        c.log_error(root, 4, hospital, ecg["relative_path"], ecg["ecg_group"], "label_extraction_failed", exc)
+                        row = dict(ecg_key=ecg["ecg_key"], diagnosis_source=None, AF=None, AFL=None,
+                                   AF_OR_AFL=None, SINUS=None, label_extraction_status="error")
+                    status = row["label_extraction_status"]
+                    statuses[status] += 1
+                    sources[str(row["diagnosis_source"])] += 1
+                    for label in nulls:
+                        if row[label] is None:
+                            nulls[label][status] += 1
+                    yield row
+            count = c.write_rows(c.path(root, 4, hospital), schema, records())
+            evaluated = statuses["successful"] + statuses["partial_ambiguous"]
+            info["hospitals"][hospital] = dict(rows=count, statuses=dict(statuses), diagnosis_sources=dict(sources),
+                nulls={label: {"count": sum(values.values()), "rate": sum(values.values()) / count if count else None,
+                               "by_status": {status: values[status] for status in ("missing_interpretation", "skipped", "error", "partial_ambiguous")},
+                               "ambiguity_among_evaluated_rate": values["partial_ambiguous"] / evaluated if evaluated else None}
+                       for label, values in nulls.items()})
+
+
+if __name__ == "__main__":
+    from . import common as c
+    args = c.cli(__doc__)
+    run(args.root, args.config)

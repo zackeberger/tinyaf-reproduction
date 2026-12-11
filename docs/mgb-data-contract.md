@@ -14,8 +14,8 @@ Rebuild from the full ECG archives and leave legacy data unchanged.
 | 2. Load patient metadata | `load_patient_metadata.py` | Shared `02_patient_metadata.parquet` |
 | 3. Resolve identity/demographics | `resolve_identity_and_demographics.py` | `<hospital>/03_ecg_identity_and_demographics.parquet` |
 | 4. Extract rhythm labels | `extract_labels.py` | `<hospital>/04_ecg_labels.parquet` |
-| 5. Process waveforms and features | `process_waveforms.py` | `<hospital>/05_ecg_features_and_qc.parquet`, plus arrays in `<hospital>/waveforms/` |
-| 6. Determine eligibility and hospital overlap | `determine_eligibility.py` | `<hospital>/06_ecg_eligibility.parquet` |
+| 5. Process waveforms and features | `process_waveforms.py` | `<hospital>/05_ecg_features_and_qc.parquet`; temporary processed-array cache |
+| 6. Determine eligibility, hospital overlap, and save eligible arrays | `determine_eligibility.py` | `<hospital>/06_ecg_eligibility.parquet`, plus eligible-only shards in `<hospital>/waveforms/` |
 | 7. Assign splits and assemble final cohorts | `assign_splits.py` | `<hospital>/07_final_cohort.parquet` |
 | 8. Report manuscript cohort statistics | `report_cohort_statistics.py` | `<hospital>/08_cohort_statistics.csv`, also printed |
 
@@ -260,10 +260,11 @@ Record its `RULE_VERSION` in configuration and `summary.json`.
 - **Script:** `src/datasets/private/process_waveforms.py`.
 - **Inputs:** stage-1 signal headers, stage-3 eligibility, stage-4 labels, and
   original HD5 lead-I signals.
-- **Outputs:** `<hospital>/05_ecg_features_and_qc.parquet` and arrays under
-  `<hospital>/waveforms/`.
-- **Purpose:** preserve the native lead-I waveform and save the processed
-  waveforms, beat/RR inputs, HR/HRV features, and QC results needed for modeling.
+- **Outputs:** `<hospital>/05_ecg_features_and_qc.parquet` and a disposable
+  processed-array cache under `.stage5_arrays/<hospital>/`.
+- **Purpose:** read native lead I for calibration and QC, and compute the
+  processed waveforms, beat/RR inputs, HR/HRV features, and QC results needed
+  for modeling.
 - **Row:** one per inventoried ECG, identified by `ecg_key`, including skipped ECGs.
 
 Compute model inputs and signal QC on the first 10 seconds of each recording,
@@ -276,19 +277,13 @@ The current conditioning is a native-rate 40 Hz low-pass filter, resampling to
 100 Hz, DC blocking, and per-window z-scoring. Record the pipeline version and
 parameters in the saved configuration.
 
-Save waveform arrays as uncompressed NumPy `.npy` shards, with up to 50,000 ECG
-rows per shard, supporting memory-mapped reads. Organize shards by representation
-under `<hospital>/waveforms/`; group native waveforms by dtype and sample count.
-Record each array's explicit file and row in `waveform_locations`.
-
 We save the following:
 
 | Item| Tag | Contents and storage |
 |---|---|---|
-| Native waveform | `native_waveform` | Full unmodified HD5 lead-I waveform in its original units, preserving values, dtype, and native sampling rate. Save in waveform shards. |
-| Conditioned waveform | `trace` | The shared pipeline's 10-second, 100 Hz waveform: `float32`, shape `(1000,)`, z-scored units. Save in waveform shards. Convert the selected 10-second window to mV using the verified source units. |
-| TinyAF beat waveforms | `beats` | Consecutive R-to-R segments resampled by `stack_beats`: `float32`, shape `(20, 100)`, with unused rows zero-padded. Save in waveform shards. |
-| TinyAF RR inputs | `beat_rr_seconds` | The corresponding 20 RR slots from `stack_beats`, converted from samples to seconds by dividing by `processed_fs_hz`. `float32`, shape `(20,)`; unused entries are zero. `n_beats` identifies the populated prefix. Save in waveform shards. |
+| Conditioned waveform | `trace` | The shared pipeline's 10-second, 100 Hz waveform: `float32`, shape `(1000,)`, z-scored units. Cache for stage-6 export when QC passes. Convert the selected 10-second window to mV using the verified source units. |
+| TinyAF beat waveforms | `beats` | Consecutive R-to-R segments resampled by `stack_beats`: `float32`, shape `(20, 100)`, with unused beat slots zero-padded. Cache for stage-6 export when QC passes. |
+| TinyAF RR inputs | `beat_rr_seconds` | The corresponding 20 RR slots from `stack_beats`, converted from samples to seconds by dividing by `processed_fs_hz`. `float32`, shape `(20,)`; unused entries are zero. `n_beats` identifies the populated prefix. Cache for stage-6 export when QC passes. |
 | Full R-peak/RR sequences | — | Store `r_peak_indices` and `rr_intervals_ms` as list columns in the Parquet table below. |
 | HR/HRV features and QC | — | Store scalar features, counts, QC measurements, statuses, and array locations in the Parquet table below. |
 
@@ -311,7 +306,6 @@ We save the following:
 | `mean_rr_ms`, `sdnn_ms` | Mean and sample standard deviation (`ddof=1`) of the full `rr_intervals_ms` sequence, from `hr_hrv_ms`. Mean RR requires at least two peaks; SDNN requires at least three. Undefined results remain null. |
 | `peak_detection_status`, `beat_extraction_status`, `rrstats_extraction_status` | Separate extraction outcomes, including skipped work, failed extraction, and unavailable required features. |
 | `qc_pass`, `qc_reasons` | Result of the configured eligibility checks: true when all pass, false for an observed failure, and null when QC is not evaluated. Record applicable failure codes; skipped work cannot pass. |
-| `waveform_locations` | List of records containing `representation` (`native_waveform`, `trace`, `beats`, or `beat_rr_seconds`), relative `shard_path`, and zero-based `shard_row`, for successfully written arrays. `representation` identifies which saved array the path and row locate. |
 
 **Notes**
 
@@ -349,12 +343,22 @@ Trim and uppercase `voltageunits`; accept `MICROVOLTS` with a multiplicative
 factor of `0.001` to mV, and `MILLIVOLTS` with a factor of `1`. Missing or
 unrecognized units leave calibration unresolved and fail waveform eligibility.
 
+Stage 5 may cache complete processed inputs for ECGs passing waveform QC so
+conditioning and peak detection do not have to be repeated for export. The
+cache uses bounded buffers and is not a model-facing artifact. Remove the
+temporary cache only after both hospitals have been exported in stage 6 and the
+permanent shards and their table references validated.
+
+No native waveform arrays are saved here. The read-only source HD5 archives
+are the source for inspecting raw waveforms.
+
 
 ## 6. ECG eligibility
 
 - **Script:** `src/datasets/private/determine_eligibility.py`.
 - **Inputs:** stages 3, 4, and 5 from both hospitals.
-- **Output:** `<hospital>/06_ecg_eligibility.parquet`.
+- **Outputs:** `<hospital>/06_ecg_eligibility.parquet` and permanent shards under
+  `<hospital>/waveforms/`, containing only final eligible ECGs.
 - **Row:** one per inventoried ECG, identified by `ecg_key`, including excluded ECGs.
 
 | Output field(s) | Source / how populated |
@@ -368,12 +372,53 @@ unrecognized units leave calibration unresolved and fail waveform eligibility.
 | `excluded_bwh_overlap` | For MGH, true if EMPI belongs to the retained BWH patient set; always false for BWH. |
 | `eligible` | Final inclusion decision: `True` if this ECG is retained in the final cohort after all required identity, demographic, label, waveform-quality, and hospital-deduplication checks; `False` if excluded. |
 | `exclusion_reasons` | Combined applicable metadata, label, waveform, and hospital-overlap failures. Skipped work does not invent new QC failures. |
+| `waveform_locations` | Empty for excluded ECGs. For eligible ECGs, exactly three records with `representation` (`trace`, `beats`, `beat_rr_seconds`), hospital-relative `shard_path`, and zero-based `shard_row`. All three locations share a shard directory and row. |
 
 **Notes**
 
 First finalize BWH eligibility, including QC. Build its retained EMPI set and
 then assess MGH overlap. A patient with only excluded BWH ECGs can remain in
 MGH. Keep every row here so exclusions can be inspected.
+
+### Eligible-only shard layout and integrity
+
+Export eligible ECGs in stage-1 inventory order within each hospital, regardless
+of table row order or worker completion order. Pack dense, aligned shards with
+up to 50,000 ECG rows; a configured buffer-byte cap may produce smaller shards.
+There are no slots or placeholders for excluded ECGs. Zero padding inside the
+20 beat/RR slots of an included ECG remains part of the model-input definition.
+
+Each numbered shard is a directory, for example:
+
+```text
+<hospital>/waveforms/000000/
+    index.parquet           # shard_row: int64, ecg_key: string
+    trace.npy               # float32, shape (N, 1000)
+    beats.npy               # float32, shape (N, 20, 100)
+    beat_rr_seconds.npy     # float32, shape (N, 20)
+```
+
+The four files have identical ECG order and row count. The index has consecutive
+rows `0..N-1` and unique ECG keys. Every eligible ECG appears exactly once; no
+excluded ECG, unreferenced row, or extra array file may appear. Keep native
+sampling/calibration headers, window bounds, source references, and all QC
+results in the stage tables; native-waveform `.npy` files are not produced.
+
+Write each complete shard through a temporary directory and publish it only
+when all four files are complete. Record SHA-256 checksums for these files in
+`<hospital>/waveforms/checksums.json`, and record that manifest's checksum in
+`summary.json`. Validate checksums, array types/shapes, key coverage, and all
+stage-6 references before removing stage-5 scratch data. Hash verification is
+an export/validation operation, not a per-example training operation.
+
+Provide a shared loader with a bounded cache of memory-mapped shards and key
+indexes. It must check the requested `ecg_key` against the indexed row before
+returning any representation, reject mismatched locations and invalid shapes,
+and avoid returning views whose backing map can be closed by cache eviction.
+Optional file checksum verification on opening a shard supports dataset
+integrity checks. Source audits against HD5 and the shared preprocessing
+pipeline establish the original association between keys and array contents;
+checksums alone do not establish that association.
 
 
 ## 7. Final cohort
@@ -396,7 +441,7 @@ MGH. Keep every row here so exclusions can be inspected.
 | `lead`, `native_n_samples`, `native_fs_hz`, `voltage_scale_to_mv` | Stage 5. |
 | `window_start_sample`, `window_end_sample` | Stage 5; zero-based, end-exclusive bounds of the native window used for modeling. |
 | `n_r_peaks`, `n_beats`, `mean_rr_ms`, `sdnn_ms` | Stage-5 feature results. |
-| `waveform_locations` | Stage 5; all referenced outputs must exist. |
+| `waveform_locations` | Stage 6; all referenced outputs and their shared key indexes must exist and match this ECG. |
 | `split` | Assign BWH EMPIs 70/10/20 to `train`, `validation`, `test`; MGH is `external_test`. Join the assignment back to all ECGs of each EMPI. |
 
 **Notes**
@@ -473,21 +518,9 @@ contents as `config.snapshot.json`.
   `(hospital, relative_path, ecg_group)` values wherever those columns are kept.
   Verify each key against stage 1 and check that retained source fields stay
   unchanged. Join ECG tables on `ecg_key` without row
-  multiplication. Check failed/excluded-record accounting and waveform
-  references. Require zero retained EMPI overlap between hospitals and among
+  multiplication.
+- Check failed/excluded-record accounting, waveform references,
+  shared shard indexes, eligible-only key coverage, and file checksums.
+- Compare exported model inputs against the original HD5 source and shared pipeline.
+- Require zero retained EMPI overlap between hospitals and among
   BWH splits. Patient counts are distinct EMPIs, not MRNs or files.
-
-## Outstanding work
-
-The rhythm rules are in
-[src/datasets/private/extract_labels.py](../src/datasets/private/extract_labels.py),
-with regression cases in [tests/test_rhythm_labels.py](../tests/test_rhythm_labels.py).
-A real-report sanity check compared both extractors on
-40,000 reports and prompted corrections in rule version `2026-12-10.2`.
-The remaining label work is to implement the stage-4 table input/output and
-eligibility handling.
-
-During extraction, report null counts/rates by hospital for all four labels,
-separating missing text, skipped/failed extraction, and ambiguity among evaluated
-interpretations. Review unexpected common failures; no further behavior choices
-are currently pending.

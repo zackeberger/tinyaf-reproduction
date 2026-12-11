@@ -5,6 +5,7 @@ neurokit2==0.2.12
 pandas==2.2.3
 wfdb==4.3.0
 h5py==3.12.1
+hdf5plugin==5.0.0
 pyarrow==22.0.0
 scikit-learn==1.7.0
 tqdm==4.67.1

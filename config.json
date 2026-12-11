@@ -3,5 +3,73 @@
     "SHDB": {"source": "data/shdb-af", "metadata": "data/manifests/SHDB", "patient_metadata": "data/shdb-af/AdditionalData.csv"},
     "IRIDIA": {"source": "data/iridia-af/records/iridia-af-records-v1.0.1", "metadata": "data/manifests/IRIDIA", "native_fs": 200, "patient_metadata": "data/iridia-af/iridia-af-metadata-v1.0.1.csv"},
     "CPSC": {"source": "data/cpsc_2021", "metadata": "data/manifests/CPSC"}
+  },
+  "mgb": {
+    "output_root": "/storage/data/tinyaf/2026-12-10/mgb",
+    "sources": {
+      "bwh": {"root": "/storage2/shared/ecg/bwh", "filename_mrn_offset": 100000000},
+      "mgh": {"root": "/storage2/shared/ecg/mgh", "filename_mrn_offset": 0}
+    },
+    "ecg_timezone": "America/New_York",
+    "label_rule_version": "2026-12-10.2",
+    "patient_metadata": {
+      "edw_mrn_map": "/storage/data/rpdr/crosswalk-2023/EDW_MRN_map_20230518.csv",
+      "edw_demographics": "/storage/data/rpdr/crosswalk-2023/MGB_demographics_20230518.csv",
+      "mgh_rpdr_root": "/storage/data/rpdr/mgh/raw",
+      "csv_chunk_rows": 100000
+    },
+    "source_priority": {
+      "bwh": {"empi": ["edw"], "dob": ["edw", "ecg"], "sex": ["edw", "ecg"]},
+      "mgh": {"empi": ["edw", "mgh_rpdr"], "dob": ["mgh_rpdr", "edw", "ecg"], "sex": ["mgh_rpdr", "edw", "ecg"]}
+    },
+    "waveforms": {
+      "storage_layout": "aligned_eligible_v1",
+      "save_native_waveform": false,
+      "temporary_root": ".stage5_arrays",
+      "checksum": "sha256",
+      "workers": 16,
+      "max_in_flight": 32,
+      "shard_rows": 50000,
+      "shard_buffer_bytes": 67108864,
+      "lead": "I",
+      "seconds": 10,
+      "processed_fs_hz": 100,
+      "lowpass_hz": 40.0,
+      "lowpass_order": 2,
+      "dc_block_pole": 0.9686,
+      "beat_width": 100,
+      "max_beats": 20,
+      "peak_method": "neurokit",
+      "correct_artifacts": true,
+      "minimum_native_fs_exclusive": 80,
+      "voltage_scale_to_mv": {"MICROVOLTS": 0.001, "MILLIVOLTS": 1.0},
+      "flatline_seconds": 2,
+      "flatline_tolerance_mv": 0.000001,
+      "max_abs_mv": 10.0
+    },
+    "validation": {
+      "full_run_source_ecgs_per_hospital": 1000,
+      "source_selection": "lowest_sha256_ecg_key"
+    },
+    "splits": {
+      "rng": "numpy.random.RandomState",
+      "seed": 42,
+      "sort": "numeric_empi",
+      "train": "7*N//10",
+      "validation": "N//10",
+      "test": "remainder",
+      "mgh": "external_test"
+    },
+    "stage1": {
+      "executor": "process",
+      "workers": 32,
+      "max_in_flight": 64,
+      "parquet_batch_rows": 10000,
+      "numerical_threads": 1,
+      "pilot_files_per_hospital": 100,
+      "file_suffix": ".hd5",
+      "selection_order": "sorted_depth_first_relative_path",
+      "recognized_leads": ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
+    }
   }
 }
