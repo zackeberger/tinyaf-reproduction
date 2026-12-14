@@ -175,6 +175,24 @@ class ShardStore:
             raise ValueError("unknown waveform representation")
         return {name: np.array(self.cache[shard][1][name][row], copy=True) for name in names}
 
+    def read_rows(self, shard, rows, ecg_keys, shapes):
+        """Gather aligned prefixes for one shard after checking every requested key."""
+        keys, arrays = self._open(shard)
+        rows = np.asarray(rows)
+        if (rows.ndim != 1 or rows.dtype.kind not in "iu" or
+                np.any(rows < 0) or np.any(rows >= len(keys))):
+            raise ValueError("invalid shard rows")
+        if not np.array_equal(np.asarray(keys, dtype=object)[rows], ecg_keys):
+            raise ValueError("ECG key does not match indexed shard row")
+        batch = {}
+        for name, shape in shapes.items():
+            if (name not in SHAPES or shape[1:] != SHAPES[name][1:] or
+                    not 0 < shape[0] <= SHAPES[name][0]):
+                raise ValueError("invalid requested waveform shape")
+            # Advanced indexing copies only the selected rows and slots.
+            batch[name] = arrays[name][rows, :shape[0]]
+        return batch
+
     def validate(self):
         expected = {*self.manifest["shards"], "checksums.json"}
         if {p.name for p in self.base.iterdir()} != expected:
