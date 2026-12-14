@@ -5,15 +5,27 @@ Operation counts are total operations per 10-second ECG segment at L=9 RR
 intervals from ``fig/util/operation_counter.tex``, including shared prep,
 specific prep, and inference. TinyAF denotes TinyAF-S. Central performance
 estimates and 95% confidence intervals come from the comparison table. Running
-this file writes PNG and PDF versions of the figure to ``fig/outputs``.
+this file writes PNG and PDF versions of the figure to ``fig/outputs/core_results``.
 """
-
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import LogLocator, NullFormatter
+
+
+if __package__:
+    from .composite_layout import (
+        CORE_RESULTS_OUTPUT_DIR as OUTPUT_DIR,
+        BLACK, GRID_STYLE, LIGHT_BLUE,
+        FONT_SIZE, configure_style, make_single_panel, save_figure,
+    )
+else:
+    from composite_layout import (
+        CORE_RESULTS_OUTPUT_DIR as OUTPUT_DIR,
+        BLACK, GRID_STYLE, LIGHT_BLUE,
+        FONT_SIZE, configure_style, make_single_panel, save_figure,
+    )
 
 
 MODELS = (
@@ -55,34 +67,15 @@ MODELS = (
     },
 )
 
-AUROC_COLOR = "#2F75B5"
-AUPRC_COLOR = "#E89C75"
-TEXT_COLOR = "#2B2B2B"
-GRID_COLOR = "#D8D8D8"
-OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs"
+AUROC_COLOR = LIGHT_BLUE
+AUPRC_COLOR = "#DF965A"
+TEXT_COLOR = BLACK
 
 
-def configure_style() -> None:
-    """Use the same DejaVu Sans family embedded in the reference figures."""
-    plt.rcParams.update(
-        {
-            "font.family": "DejaVu Sans",
-            "font.size": 12,
-            "axes.labelsize": 20,
-            "xtick.labelsize": 16,
-            "ytick.labelsize": 16,
-            "legend.fontsize": 15,
-            "axes.linewidth": 0.9,
-            "pdf.fonttype": 42,
-            "ps.fonttype": 42,
-        }
-    )
-
-
-def make_figure() -> tuple[plt.Figure, plt.Axes, plt.Axes]:
+def make_figure(*, figure=None, origin=(0.0, 0.0)) -> tuple[plt.Figure, plt.Axes, plt.Axes]:
     """Build and return the dual-axis performance figure."""
     configure_style()
-    fig, ax_auroc = plt.subplots(figsize=(6.8, 5.4))
+    fig, ax_auroc = make_single_panel("model_performance_v_ops", figure=figure, origin=origin)
     ax_auprc = ax_auroc.twinx()
 
     operations = [model["operations"] for model in MODELS]
@@ -156,7 +149,7 @@ def make_figure() -> tuple[plt.Figure, plt.Axes, plt.Axes]:
     ax_auprc.set_ylabel("AUPRC", color=AUPRC_COLOR)
     ax_auroc.set_title(
         "Performance in BWH-Test",
-        fontsize=20,
+        fontsize=FONT_SIZE,
         fontweight="normal",
         pad=12,
     )
@@ -170,7 +163,7 @@ def make_figure() -> tuple[plt.Figure, plt.Axes, plt.Axes]:
         LogLocator(base=10.0, subs=(2.0, 5.0), numticks=14)
     )
     ax_auroc.xaxis.set_minor_formatter(NullFormatter())
-    ax_auroc.grid(axis="y", color=GRID_COLOR, linewidth=0.75, alpha=0.75)
+    ax_auroc.grid(axis="y", **GRID_STYLE)
     ax_auroc.set_axisbelow(True)
 
     ax_auroc.spines["top"].set_visible(False)
@@ -210,7 +203,7 @@ def make_figure() -> tuple[plt.Figure, plt.Axes, plt.Axes]:
         bbox_to_anchor=(0.02, 0.05),
         ncol=1,
         frameon=False,
-        fontsize=15,
+        fontsize=FONT_SIZE,
         handlelength=1.0,
         handletextpad=0.45,
         borderaxespad=0.8,
@@ -223,13 +216,12 @@ def make_figure() -> tuple[plt.Figure, plt.Axes, plt.Axes]:
         bbox_to_anchor=(1.0, 0.0),
         ncol=1,
         frameon=False,
-        fontsize=15,
+        fontsize=FONT_SIZE,
         handlelength=1.0,
         handletextpad=0.45,
         borderaxespad=0.8,
     )
 
-    fig.tight_layout(pad=1.1)
     return fig, ax_auroc, ax_auprc
 
 
@@ -237,11 +229,9 @@ def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     fig, _, _ = make_figure()
     for extension in ("png", "pdf"):
-        fig.savefig(
+        save_figure(
+            fig,
             OUTPUT_DIR / f"model_performance_v_ops.{extension}",
-            dpi=300,
-            bbox_inches="tight",
-            facecolor="white",
         )
     plt.close(fig)
 

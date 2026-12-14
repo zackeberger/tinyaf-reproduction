@@ -4,20 +4,33 @@
 Totals include shared prep, specific prep, and inference. Ranges are over
 the evaluated 4-, 9-, and 20-RR-interval cases in operation_counts.json;
 they are not worst-case bounds over arbitrary ECGs. TinyAF denotes TinyAF-S.
-Solid bars end at the minimum; translucent, diagonally hatched extensions end
+Solid bars end at the minimum; pale, diagonally hatched extensions end
 at a solid maximum line. Variable counts have two-line max-to-min labels;
-fixed counts use solid bars and a single numerical label.
+fixed counts use a single scientific-notation label. Count annotations are
+16-point text so the full values fit within the compact panel.
 
 Running this script writes ``operations.png`` and ``operations.pdf`` to
-``fig/outputs``.
+``fig/outputs/core_results``.
 """
 
-from pathlib import Path
-
 import matplotlib.pyplot as plt
-from matplotlib.colors import to_rgba
+from matplotlib.colors import to_rgb
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import NullLocator
+
+
+if __package__:
+    from .composite_layout import (
+        CORE_RESULTS_OUTPUT_DIR as OUTPUT_DIR,
+        LIGHT_BLUE,
+        configure_style, make_single_panel, save_figure,
+    )
+else:
+    from composite_layout import (
+        CORE_RESULTS_OUTPUT_DIR as OUTPUT_DIR,
+        LIGHT_BLUE,
+        configure_style, make_single_panel, save_figure,
+    )
 
 
 METHODS = ("HR+HRV", "TinyAF", "SmallNN", "LargeNN")
@@ -29,32 +42,16 @@ LABELS = (
     r"$1.25 \times 10^{6}$",
     r"$4.36 \times 10^{8}$",
 )
+COUNT_LABEL_FONTSIZE = 16
 
-TINYAF_COLOR = "#1583F2"
-GREY = "#9E9E9E"
-OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs"
-
-
-def configure_style() -> None:
-    """Configure consistent, publication-friendly typography."""
-    plt.rcParams.update(
-        {
-            "font.family": "sans-serif",
-            "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
-            "axes.labelsize": 20,
-            "xtick.labelsize": 18,
-            "ytick.labelsize": 16,
-            "axes.linewidth": 0.9,
-            "pdf.fonttype": 42,
-            "ps.fonttype": 42,
-        }
-    )
+TINYAF_COLOR = LIGHT_BLUE
+GREY = "#B6BCC6"
 
 
-def make_figure() -> tuple[plt.Figure, plt.Axes]:
+def make_figure(*, figure=None, origin=(0.0, 0.0)) -> tuple[plt.Figure, plt.Axes]:
     """Build and return the operations bar plot."""
     configure_style()
-    fig, axis = plt.subplots(figsize=(7.2, 5.0))
+    fig, axis = make_single_panel("operations", figure=figure, origin=origin)
 
     colors = [GREY, TINYAF_COLOR, GREY, GREY]
     bars = axis.bar(
@@ -72,9 +69,14 @@ def make_figure() -> tuple[plt.Figure, plt.Axes]:
     ):
         if maximum > minimum:
             left, width = bar.get_x(), bar.get_width()
+            # Blend with white explicitly: opaque patterns avoid PDF viewers
+            # applying the pale fill's alpha to the hatch strokes as well.
+            rgb = to_rgb(color)
+            fill_color = tuple(1 - 0.18 * (1 - channel) for channel in rgb)
+            hatch_color = tuple(1 - 0.80 * (1 - channel) for channel in rgb)
             axis.add_patch(Rectangle(
                 (left, minimum), width, maximum - minimum,
-                facecolor=to_rgba(color, 0.18), edgecolor=to_rgba(color, 0.65),
+                facecolor=fill_color, edgecolor=hatch_color,
                 hatch="///", linewidth=bar.get_linewidth(), zorder=3,
             ))
             axis.hlines(
@@ -97,10 +99,10 @@ def make_figure() -> tuple[plt.Figure, plt.Axes]:
             ha="center",
             multialignment="left",
             va="bottom",
-            fontsize=13,
+            fontsize=COUNT_LABEL_FONTSIZE,
+            gid="operation-count",
         )
 
-    fig.tight_layout()
     return fig, axis
 
 
@@ -108,11 +110,9 @@ def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     fig, _ = make_figure()
     for extension in ("pdf", "png"):
-        fig.savefig(
+        save_figure(
+            fig,
             OUTPUT_DIR / f"operations.{extension}",
-            dpi=300,
-            bbox_inches="tight",
-            facecolor="white",
         )
     plt.close(fig)
 

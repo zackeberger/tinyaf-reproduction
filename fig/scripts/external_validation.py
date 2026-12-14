@@ -1,8 +1,9 @@
 """Plot hardcoded external-validation AUROC and AUPRC with confidence intervals.
 
-Formatting follows external_val.py; no W&B connection or external data is needed.
+Colours identify models; no external data is needed.
+MGH and Icentia11k are reserved as empty rows above the scored datasets.
 Running this file writes external_validation_auroc and external_validation_auprc
-as PNG and PDF files under fig/outputs (or --output-dir).
+as PNG and PDF files under fig/outputs/core_results (or --output-dir).
 """
 
 from __future__ import annotations
@@ -15,14 +16,27 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs"
-DATASETS = ("SHDB-AF", "IRIDIA-AF", "CPSC2021")
+if __package__:
+    from .composite_layout import (
+        CORE_RESULTS_OUTPUT_DIR as OUTPUT_DIR,
+        LIGHT_BLUE,
+        FONT_SIZE, configure_style, make_single_panel, save_figure as save_panel_figure,
+    )
+else:
+    from composite_layout import (
+        CORE_RESULTS_OUTPUT_DIR as OUTPUT_DIR,
+        LIGHT_BLUE,
+        FONT_SIZE, configure_style, make_single_panel, save_figure as save_panel_figure,
+    )
+
+
+DATASETS = ("MGH", "Icentia11k", "SHDB-AF", "IRIDIA-AF", "CPSC2021")
 MODEL_ORDER = ("HR+HRV", "TinyAF", "SmallNN", "LargeNN")
 MODEL_COLORS = {
-    "HR+HRV": "#9E9E9E",
-    "TinyAF": "#1583F2",
-    "SmallNN": "#9467BD",
-    "LargeNN": "#D14949",
+    "HR+HRV": "#8ABFB9",
+    "TinyAF": LIGHT_BLUE,
+    "SmallNN": "#E7C65B",
+    "LargeNN": "#CF737B",
 }
 PLOT_MARKER_SIZE = 9.5
 
@@ -75,33 +89,18 @@ AUPRC = {
 }
 
 
-def configure_style() -> None:
-    """Match the typography of external_val.py."""
-    plt.rcParams.update(
-        {
-            "font.family": "sans-serif",
-            "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
-            "font.size": 12,
-            "axes.labelsize": 20,
-            "xtick.labelsize": 16,
-            "ytick.labelsize": 18,
-            "legend.fontsize": 15,
-            "axes.linewidth": 0.8,
-            "pdf.fonttype": 42,
-            "ps.fonttype": 42,
-        }
-    )
-
-
 def make_panel(
     values: dict,
     *,
     ylabel: str,
     limits: tuple[float, float],
     tick_step: float,
+    figure=None,
+    origin=(0.0, 0.0),
 ) -> tuple[plt.Figure, plt.Axes]:
     """Build one panel from estimates and absolute confidence-interval bounds."""
-    fig, axis = plt.subplots(figsize=(8.2, 5.4))
+    configure_style()
+    fig, axis = make_single_panel("external_validation", figure=figure, origin=origin)
     positions = np.arange(len(DATASETS))
 
     for index in range(len(DATASETS)):
@@ -110,48 +109,47 @@ def make_panel(
 
     offsets = np.linspace(-0.3, 0.3, len(MODEL_ORDER))
     for model_index, model in enumerate(MODEL_ORDER):
-        means, low_errors, high_errors = [], [], []
-        for dataset in DATASETS:
-            mean, low, high = values[model][dataset]
+        for dataset_index, dataset in enumerate(DATASETS):
+            result = values[model].get(dataset)
+            if result is None:
+                continue
+            mean, low, high = result
             if not 0 <= low <= mean <= high <= 1:
                 raise ValueError(f"Invalid {ylabel} estimate/CI for {model} on {dataset}")
-            means.append(mean)
-            low_errors.append(mean - low)
-            high_errors.append(high - mean)
-        color = MODEL_COLORS[model]
-        line_width = 2.4 if model == "TinyAF" else 1.7
-        y_positions = positions + offsets[model_index]
+            color = MODEL_COLORS[model]
+            line_width = 2.4 if model == "TinyAF" else 1.7
+            y_position = positions[dataset_index] + offsets[model_index]
 
-        axis.errorbar(
-            means,
-            y_positions,
-            xerr=[low_errors, high_errors],
-            fmt="none",
-            ecolor=color,
-            capsize=4,
-            capthick=line_width,
-            elinewidth=line_width,
-            zorder=3,
-        )
-        axis.plot(
-            means,
-            y_positions,
-            marker="o",
-            color=color,
-            linestyle="None",
-            markeredgecolor="white",
-            markeredgewidth=0.8,
-            markersize=PLOT_MARKER_SIZE,
-            zorder=4,
-        )
+            axis.errorbar(
+                mean,
+                y_position,
+                xerr=[[mean - low], [high - mean]],
+                fmt="none",
+                ecolor=color,
+                capsize=4,
+                capthick=line_width,
+                elinewidth=line_width,
+                zorder=3,
+            )
+            axis.plot(
+                mean,
+                y_position,
+                marker="o",
+                color=color,
+                linestyle="None",
+                markeredgecolor="white",
+                markeredgewidth=0.8,
+                markersize=PLOT_MARKER_SIZE,
+                zorder=4,
+            )
 
     axis.set_xlim(limits[0] - 0.03, limits[1] + 0.03)
     axis.set_xticks(np.arange(limits[0], limits[1] + 0.001, tick_step))
-    axis.set_xlabel(ylabel, fontsize=20)
-    axis.set_yticks(positions, DATASETS, fontsize=18)
+    axis.set_xlabel(ylabel, fontsize=FONT_SIZE)
+    axis.set_yticks(positions, DATASETS, fontsize=FONT_SIZE)
     axis.set_ylim(-0.5, len(DATASETS) - 0.5)
     axis.invert_yaxis()
-    axis.tick_params(axis="x", labelsize=16)
+    axis.tick_params(axis="x", labelsize=FONT_SIZE)
     axis.tick_params(axis="y", length=0)
     axis.spines[["top", "right"]].set_visible(False)
 
@@ -163,19 +161,16 @@ def make_panel(
         for model in MODEL_ORDER
     ]
     axis.legend(
-        handles=handles, loc="lower left", frameon=False, fontsize=15, handletextpad=0.6,
+        handles=handles, loc="lower left", frameon=False, fontsize=FONT_SIZE,
+        handlelength=0.8, handletextpad=0.4,
     )
-    fig.tight_layout()
     return fig, axis
 
 
 def save_figure(fig: plt.Figure, stem: str, output_dir: Path) -> None:
     """Write one figure as PDF and PNG, then close it."""
     for extension in ("pdf", "png"):
-        fig.savefig(
-            output_dir / f"{stem}.{extension}", dpi=300,
-            bbox_inches="tight", facecolor="white",
-        )
+        save_panel_figure(fig, output_dir / f"{stem}.{extension}")
     plt.close(fig)
 
 
@@ -184,7 +179,6 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    configure_style()
     for metric, values, limits, step in (
         ("AUROC", AUROC, (0.5, 1.0), 0.1),
         ("AUPRC", AUPRC, (0.0, 1.0), 0.2),
