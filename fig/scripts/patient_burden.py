@@ -31,13 +31,20 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
 import numpy as np
 import pandas as pd
+
+if __package__:
+    from .composite_layout import BLACK, GRID_STYLE, LIGHT_BLUE
+else:
+    from composite_layout import BLACK, GRID_STYLE, LIGHT_BLUE
 
 
 ROOT = Path(__file__).resolve().parents[2]
 PREDICTION_DIR = ROOT / "logs/evaluation-tinyaf-s-patients"
 OUTPUT_DIR = ROOT / "fig/outputs"
+FONT_PATH = ROOT / "fig/fonts/eb-garamond/EBGaramond.ttf"
 COHORTS = ("SHDB", "IRIDIA")
 DISPLAY_NAMES = {"SHDB": "SHDB-AF", "IRIDIA": "IRIDIA-AF"}
 MODEL = "TINYAF-S"
@@ -45,7 +52,7 @@ STATUS = f"python_status_{MODEL}"
 PROBABILITY = f"python_prob_{MODEL}"
 CLASS = f"python_class_{MODEL}"
 WINDOW_SECONDS = 10
-TINYAF_COLOR = "#1583F2"
+TINYAF_COLOR = LIGHT_BLUE
 COLUMNS = ["global_index", "patient_id", "label", "eligible", STATUS,
            PROBABILITY, CLASS]
 
@@ -134,10 +141,16 @@ def error_summary(table: pd.DataFrame) -> dict:
 
 def make_figure(results: dict):
     """Draw one point per patient, with predicted burden across and truth up."""
+    font_manager.fontManager.addfont(FONT_PATH)
     plt.rcParams.update({
-        "font.family": "sans-serif",
-        "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+        "font.family": "EB Garamond",
         "font.size": 14,
+        "text.color": BLACK,
+        "axes.labelcolor": BLACK,
+        "axes.titlecolor": BLACK,
+        "axes.edgecolor": BLACK,
+        "xtick.color": BLACK,
+        "ytick.color": BLACK,
         "axes.linewidth": 0.9,
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
@@ -147,7 +160,7 @@ def make_figure(results: dict):
     fig.get_layout_engine().set(wspace=0.07)
     for axis, cohort in zip(axes, COHORTS):
         table = results[cohort]
-        axis.plot([0, 100], [0, 100], color="black", linestyle="--",
+        axis.plot([0, 100], [0, 100], color=BLACK, linestyle="--",
                   linewidth=1.5, zorder=1)
         axis.scatter(table.predicted_burden_pct, table.true_burden_pct,
                      s=42, color=TINYAF_COLOR, alpha=0.8,
@@ -159,7 +172,7 @@ def make_figure(results: dict):
                  yticks=[0, 25, 50, 75, 100])
         axis.set_aspect("equal", adjustable="box")
         axis.set_axisbelow(True)
-        axis.grid(True, linestyle="--", color="#C6C6C6", alpha=0.55, linewidth=0.7)
+        axis.grid(True, **GRID_STYLE)
         axis.tick_params(axis="both", labelsize=16, pad=7)
         axis.spines[["top", "right"]].set_visible(False)
     xlabel = fig.supxlabel("Predicted burden (%)", fontsize=20)
