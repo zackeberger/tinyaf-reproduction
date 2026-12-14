@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 
-class HRHRV(nn.Module):
+class RRStats(nn.Module):
     """Predict AF or AFL from finite mean RR and SDNN features.
 
     Construction initializes weights; ``runtime.load_model`` loads the trained
@@ -22,7 +22,7 @@ class HRHRV(nn.Module):
         """Initialize the linear layer and feature normalization buffers."""
         super().__init__()
         # Inputs (in milliseconds)
-        # - mean RR inteval duration (HR proxy)
+        # - mean RR interval duration (HR proxy)
         # - SDNN, standard deviation of corrected RR intervals (HRV)
         #
         # hr_mean = [mean(mean RR), mean(SDNN)]
@@ -52,6 +52,12 @@ class HRHRV(nn.Module):
         """
         if x.ndim != 2 or x.shape[1] != 2:
             raise ValueError("expected HR/HRV shape (B, 2), in milliseconds")
-        if not torch.isfinite(x).all():
+        # Training verifies every input on the host before CUDA graph capture.
+        capturing = x.is_cuda and torch.cuda.is_current_stream_capturing()
+        if not capturing and not torch.isfinite(x).all():
             raise ValueError("HRHRV requires finite mean RR and SDNN features")
         return self.fc((x - self.hr_mean) / (self.hr_std + 1e-8))
+
+
+# Preserve the historical inference API and checkpoint parameter names.
+HRHRV = RRStats

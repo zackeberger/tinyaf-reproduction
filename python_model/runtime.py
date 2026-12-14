@@ -17,7 +17,9 @@ from . import pipeline
 from .models.tinyaf import TinyAF
 from .models.largenn import LargeNN
 from .models.smallnn import SmallNN
-from .models.hrhrv import HRHRV
+from .features import LINEAR_WIDTHS
+from .models.hrhrv import RRStats
+from .models.logistic import LogisticRegression
 
 ROOT_ASSETS = Path(__file__).resolve().parents[1] / "model_assets"
 ASSETS = ROOT_ASSETS / "tinyaf"
@@ -145,6 +147,26 @@ def configure_reference():
     torch.use_deterministic_algorithms(True)
 
 
+def build_model(name):
+    """Construct a fresh model. No pretrained weights or thresholds are read."""
+    key = name.upper()
+    if key in LINEAR_WIDTHS:
+        return LogisticRegression(key)
+    if key in TINYAF_MODELS:
+        return TinyAF.rung(MODELS[key].rung)
+    constructors = {"LARGENN": LargeNN, "SMALLNN": SmallNN, "HRHRV": RRStats, "RRSTATS": RRStats}
+    if key not in constructors:
+        raise ValueError(f"unknown model {name!r}")
+    return constructors[key]()
+
+
+def load_checkpoint(name, checkpoint, device="cpu"):
+    """Load a reproduction state dictionary, including its fitted buffers."""
+    net = build_model(name)
+    net.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
+    return net.to(device).eval()
+
+
 def load_model(name="TINYAF-S", device="cpu"):
     """Strictly load a bundled checkpoint and return an eval-mode model.
 
@@ -170,8 +192,7 @@ def load_model(name="TINYAF-S", device="cpu"):
         If checkpoint parameters are incompatible or the device is unavailable.
     """
     key = model_name(name)
-    net = (TinyAF.rung(MODELS[key].rung) if key in TINYAF_MODELS else
-           {"LARGENN": LargeNN, "SMALLNN": SmallNN, "HRHRV": HRHRV}[key]())
+    net = build_model(key)
     state = torch.load(MODELS[key].checkpoint, map_location="cpu", weights_only=True)
     if key in TINYAF_MODELS:
         # These released TinyAF buffers are unused by the beat/RR architecture.
