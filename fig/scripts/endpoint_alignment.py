@@ -3,7 +3,8 @@
 
 The dumbbell plot compares models trained on AF with models trained on AF/AFL,
 all scored on AF/AFL. Points include horizontal 95% confidence intervals where
-available. The figure is written to ``fig/outputs`` in PNG and PDF formats.
+available. The figure is written to ``fig/outputs/inputs_and_outputs`` in PNG
+and PDF formats.
 """
 
 from pathlib import Path
@@ -11,6 +12,15 @@ from pathlib import Path
 import matplotlib.lines as mlines
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
+
+if __package__:
+    from .performance_layout import (
+        FOOTER_Y, HEADER_Y, make_performance_figure, panel_y, save_performance_figure,
+    )
+else:
+    from performance_layout import (
+        FOOTER_Y, HEADER_Y, make_performance_figure, panel_y, save_performance_figure,
+    )
 
 
 RESULTS = {
@@ -47,12 +57,12 @@ RESULTS = {
 MODEL_ORDER = ("SmallNN", "LargeNN")
 METRIC_ORDER = ("AUROC", "AUPRC", "PPV")
 TRAINING_ORDER = ("Train on AF", "Train on AF/AFL")
-METRIC_COLORS = {"PPV": "#7A5195", "AUROC": "#5BA3D6", "AUPRC": "#DF965A"}
+METRIC_COLORS = {"PPV": "#8ABFB9", "AUROC": "#5BA3D6", "AUPRC": "#DF965A"}
 TRAINING_MARKERS = {"Train on AF": "H", "Train on AF/AFL": "D"}
 TRAINING_MARKER_SIZES = {"Train on AF": 7.5, "Train on AF/AFL": 6.5}
 CONNECTOR_COLOR = "#B8B8B8"
 METRIC_OFFSETS = {"AUROC": 0.24, "AUPRC": 0.0, "PPV": -0.24}
-OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs"
+OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs" / "inputs_and_outputs"
 FONT_PATH = Path(__file__).resolve().parents[1] / "fonts" / "eb-garamond" / "EBGaramond.ttf"
 
 
@@ -62,10 +72,10 @@ def configure_style() -> None:
     plt.rcParams.update(
         {
             "font.family": "EB Garamond",
-            "font.size": 12,
+            "font.size": 20,
             "axes.labelsize": 20,
-            "xtick.labelsize": 16,
-            "ytick.labelsize": 18,
+            "xtick.labelsize": 20,
+            "ytick.labelsize": 20,
             "axes.linewidth": 0.9,
             "pdf.fonttype": 42,
             "ps.fonttype": 42,
@@ -120,10 +130,13 @@ def plot_result(
         )
 
 
-def make_figure() -> tuple[plt.Figure, plt.Axes]:
+def make_figure(*, figure=None, origin=(0.0, 0.0)) -> tuple[plt.Figure, plt.Axes]:
     """Build and return the endpoint-alignment dumbbell plot."""
     configure_style()
-    fig, axis = plt.subplots(figsize=(8.2, 5.4))
+    fig, (axis,) = make_performance_figure(
+        left_margin=1.3, right_margin=0.3, figure=figure, origin=origin,
+    )
+    center = (axis.get_position().x0 + axis.get_position().x1) / 2
     model_positions = {model: 1 - index for index, model in enumerate(MODEL_ORDER)}
 
     for model in MODEL_ORDER:
@@ -141,10 +154,9 @@ def make_figure() -> tuple[plt.Figure, plt.Axes]:
 
     axis.set_xlim(0.75, 1.0)
     axis.set_xticks([0.75, 0.80, 0.85, 0.90, 0.95, 1.00])
-    axis.set_title(
+    fig.suptitle(
         "Performance on AF/AFL Endpoint; BWH-Test",
-        fontsize=20,
-        pad=18,
+        x=center, y=panel_y(fig, HEADER_Y, origin), va="center", fontsize=20,
     )
     axis.set_yticks(
         [model_positions[model] for model in MODEL_ORDER],
@@ -191,29 +203,29 @@ def make_figure() -> tuple[plt.Figure, plt.Axes]:
             label=TRAINING_ORDER[1],
         ),
     ]
-    metric_legend = axis.legend(
+    fig.legend(
         handles=metric_legend_handles,
-        loc="upper center",
-        bbox_to_anchor=(0.5, -0.10),
+        loc="center",
+        bbox_to_anchor=(center, panel_y(fig, FOOTER_Y, origin)),
         ncol=3,
         frameon=False,
-        fontsize=17,
+        fontsize=20,
         columnspacing=1.8,
         handletextpad=0.7,
+        borderaxespad=0,
+        borderpad=0,
     )
-    axis.add_artist(metric_legend)
     axis.legend(
         handles=training_legend_handles,
         loc="lower left",
         bbox_to_anchor=(0.01, 0.02),
         ncol=1,
         frameon=False,
-        fontsize=17,
+        fontsize=20,
         labelspacing=0.9,
         handletextpad=0.7,
     )
 
-    fig.tight_layout()
     return fig, axis
 
 
@@ -221,11 +233,9 @@ def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     fig, _ = make_figure()
     for extension in ("pdf", "png"):
-        fig.savefig(
+        save_performance_figure(
+            fig,
             OUTPUT_DIR / f"endpoint_alignment.{extension}",
-            dpi=300,
-            bbox_inches="tight",
-            facecolor="white",
         )
     plt.close(fig)
 

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Generate Pareto-frontier layout mockups with illustrative data.
+"""Generate BWH Pareto-frontier mockups for operations and peak consumed RAM.
 
 All points and confidence intervals are synthetic, not measured model results.
 A fixed random seed makes the previews reproducible. Every exported figure is
-watermarked MOCKUP. No W&B account or network access is required.
+watermarked MOCKUP. Writes pareto_main_bwh, pareto_operations_bwh, and
+pareto_parameters_bwh as PDF and PNG files under fig/outputs/inputs_and_outputs
+by default. The RAM-labeled mockup retains synthetic parameter-count coordinates.
+No W&B account or network access is required.
 """
 
 from __future__ import annotations
@@ -13,56 +16,76 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
+from matplotlib.patches import Patch
+from matplotlib.ticker import LogLocator, NullFormatter
 import numpy as np
 import pandas as pd
 
+if __package__:
+    from .performance_layout import (
+        AXES_WIDTH, FOOTER_Y, PANEL_GAP, make_performance_figure, panel_y,
+        save_performance_figure,
+    )
+else:
+    from performance_layout import (
+        AXES_WIDTH, FOOTER_Y, PANEL_GAP, make_performance_figure, panel_y,
+        save_performance_figure,
+    )
 
-OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs"
+
+OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs" / "inputs_and_outputs"
 FONT_PATH = Path(__file__).resolve().parents[1] / "fonts" / "eb-garamond" / "EBGaramond.ttf"
-BUCKET_EDGES = (1e3, 5e3, 1e4, 5e4, 1e5, 5e5, 1e6)
-DATASETS = ("BWH", "MGH", "ICENTIA", "IRIDIA", "SHDB", "CPSC")
-DATASET_NAMES = {"BWH": "BWH", "MGH": "MGH", "ICENTIA": "Icentia11k",
-                 "IRIDIA": "IRIDIA-AF", "SHDB": "SHDB-AF", "CPSC": "CPSC2021"}
-COLORS = {"Aligned ECG +HR/HRV": "#5BA3D6", "Raw ECG": "#CF737B"}
+NORMALIZED_LABEL = "Normalized ECG + RR Intervals"
+COLORS = {NORMALIZED_LABEL: "#5BA3D6", "Raw ECG": "#CF737B"}
 
 
 def mockup_data(seed: int = 42) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Build deterministic illustrative candidates and complexity counts.
+    """Build frontier candidates and nearby illustrative trial models.
 
-    Dataset names only demonstrate the original six-panel layout. Neither
-    the values nor their intervals represent measured cohort performance.
+    At each compute budget, one strong candidate anchors the upper envelope.
+    Twelve weaker candidates are spread across each interval in log compute,
+    following the curve just below the envelope. The two frontiers meet at the logarithmic midpoint between
+    10,000 and 100,000 operations. All values and CIs are synthetic.
     """
     rng = np.random.default_rng(seed)
     rows, complexity = [], []
-    dataset_penalties = {"BWH": 0.0, "MGH": 0.025, "ICENTIA": 0.045,
-                         "IRIDIA": 0.01, "SHDB": 0.035, "CPSC": 0.055}
-    for bucket, budget in enumerate(BUCKET_EDGES):
+    meeting_budget = np.sqrt(1e4 * 1e5)
+    budgets = np.sort(np.append(np.geomspace(620, 1e6, 17), meeting_budget))
+    for budget_index, macs in enumerate(budgets):
         for architecture in ("HR+HRV_ALIGNED", "CAT_TWO_CNN"):
             aligned = architecture == "HR+HRV_ALIGNED"
-            for variant, budget_fraction in enumerate((0.62, 0.80, 1.0)):
-                model = f"B{bucket}_{architecture}_MOCKUP_{variant}"
-                macs = budget * budget_fraction
-                params = max(32, round(macs / (9 if aligned else 6)))
+            progress = max(0.0, np.log10(macs / 500))
+            best_roc = 0.70 + 0.28 * (1 - np.exp(-progress * 1.35))
+            best_pr = 0.25 + 0.69 * (1 - np.exp(-progress * 0.95))
+            if not aligned:
+                distance = np.log10(macs / meeting_budget)
+                # Raw ECG catches up at the meeting budget, then stays close.
+                best_roc += 0.065 * min(distance, 0) + 0.006 * np.tanh(max(distance, 0))
+                best_pr += 0.11 * min(distance, 0) + 0.012 * np.tanh(max(distance, 0))
+            if budget_index + 1 < len(budgets):
+                # Stratify x positions in log space. Weaker models cost more
+                # than their anchor, so they cannot change the frontier.
+                strata = (np.arange(12) + rng.uniform(0.05, 0.95, 12)) / 12
+                scattered_macs = macs * (budgets[budget_index + 1] / macs) ** strata
+                candidate_macs = np.concatenate(([macs], scattered_macs))
+                deficits = np.concatenate(([0.0], rng.beta(1.4, 3.0, 12)))
+            else:
+                candidate_macs, deficits = [macs], [0.0]
+            for variant, (cost, deficit) in enumerate(zip(candidate_macs, deficits)):
+                model = f"B{budget_index}_{architecture}_MOCKUP_{variant}"
+                roc = best_roc - deficit * min(0.24, best_roc - 0.51)
+                pr = best_pr - deficit * min(0.40, best_pr - 0.02)
                 complexity.append(dict(model=model, label="BOTH",
-                                       model_macs=macs, model_params=params))
-                progress = max(0.0, np.log10(macs / 500))
-                for dataset in DATASETS:
-                    penalty = dataset_penalties[dataset]
-                    roc = 0.70 + 0.29 * (1 - np.exp(-progress * (1.35 if aligned else 0.88)))
-                    pr = 0.25 + 0.70 * (1 - np.exp(-progress * (0.95 if aligned else 0.65)))
-                    roc = float(np.clip(roc - penalty * 0.5 + rng.normal(0, 0.008), 0.51, 0.995))
-                    pr = float(np.clip(pr - penalty + rng.normal(0, 0.018), 0.05, 0.98))
-                    roc_width = 0.009 + penalty * 0.15
-                    pr_width = 0.025 + penalty * 0.4
-                    rows.append(dict(
-                        model=model, label="BOTH", fname=f"model_{model}_cal",
-                        data=dataset, roc_auc_boot_mean=roc,
-                        roc_auc_ci_low=max(0.0, roc - roc_width),
-                        roc_auc_ci_high=min(1.0, roc + roc_width),
-                        pr_auc_boot_mean=pr,
-                        pr_auc_ci_low=max(0.0, pr - pr_width),
-                        pr_auc_ci_high=min(1.0, pr + pr_width),
-                    ))
+                                       model_macs=cost, model_params=max(32, round(cost / 8))))
+                rows.append(dict(
+                    model=model, label="BOTH", fname=f"model_{model}_cal",
+                    data="BWH", roc_auc_boot_mean=roc,
+                    roc_auc_ci_low=max(0.0, roc - 0.009),
+                    roc_auc_ci_high=min(1.0, roc + 0.009),
+                    pr_auc_boot_mean=pr,
+                    pr_auc_ci_low=max(0.0, pr - 0.025),
+                    pr_auc_ci_high=min(1.0, pr + 0.025),
+                ))
     return pd.DataFrame(rows), pd.DataFrame(complexity)
 
 
@@ -74,33 +97,12 @@ def prepare(frame: pd.DataFrame) -> pd.DataFrame:
     data["group"] = np.select(
         [data["model_name"].str.contains(r"HR\+HRV_ALIGNED", na=False),
          data["model_name"].str.contains("CAT_TWO_CNN", na=False)],
-        ["Aligned ECG +HR/HRV", "Raw ECG"], default=None,
+        [NORMALIZED_LABEL, "Raw ECG"], default=None,
     )
     return data.dropna(subset=["bucket", "group"]).assign(bucket=lambda d: d["bucket"].astype(int))
 
 
-def best_with_envelope(frame: pd.DataFrame, metric: str, low: str, high: str) -> pd.DataFrame:
-    if frame.empty:
-        return frame.copy()
-    best = frame.loc[frame.groupby(["group", "bucket"])[metric].idxmax()].copy()
-    parts = []
-    for _, group in best.groupby("group"):
-        group = group.sort_values("bucket").copy()
-        winners = group[metric].cummax().eq(group[metric])
-        group["pareto"] = group[metric].cummax()
-        group["pareto_low"] = group[low].where(winners).ffill()
-        group["pareto_high"] = group[high].where(winners).ffill()
-        parts.append(group)
-    return pd.concat(parts, ignore_index=True)
-
-
-def bucket_labels() -> list[str]:
-    return [rf"$10^{{{int(np.log10(x))}}}$" if x in (1e3, 1e4, 1e5, 1e6)
-            else rf"${int(x / 10 ** int(np.log10(x)))}\times10^{{{int(np.log10(x))}}}$"
-            for x in BUCKET_EDGES]
-
-
-def style(publication: bool = True) -> None:
+def style() -> None:
     font_manager.fontManager.addfont(FONT_PATH)
     plt.rcParams.update({"font.family": "EB Garamond",
                          "mathtext.fontset": "custom",
@@ -108,72 +110,17 @@ def style(publication: bool = True) -> None:
                          "mathtext.it": "EB Garamond:italic",
                          "mathtext.bf": "EB Garamond:bold",
                          "mathtext.cal": "EB Garamond",
-                         "font.size": 9 if publication else 10, "axes.linewidth": 1.0,
+                         "font.size": 20, "axes.labelsize": 20,
+                         "xtick.labelsize": 20, "ytick.labelsize": 20,
+                         "axes.linewidth": 1.0,
                          "pdf.fonttype": 42, "ps.fonttype": 42})
 
 
-def plot_axis(ax: plt.Axes, frame: pd.DataFrame, metric: str, low: str, high: str,
-              metric_name: str, *, confidence: bool) -> None:
-    envelope = best_with_envelope(prepare(frame), metric, low, high)
-    for group_name, group in envelope.groupby("group"):
-        group = group.sort_values("bucket")
-        x = group["bucket"].to_numpy()
-        color = COLORS[group_name]
-        if confidence:
-            ax.fill_between(x, group["pareto_low"], group["pareto_high"], color=color, alpha=0.15, edgecolor="none")
-            ax.errorbar(x, group["pareto"],
-                        yerr=[group["pareto"] - group["pareto_low"], group["pareto_high"] - group["pareto"]],
-                        fmt="none", color=color, capsize=2, elinewidth=0.8, alpha=0.6)
-        ax.plot(x, group["pareto"], "-o", color=color, label=group_name,
-                markeredgecolor="white", markeredgewidth=0.5)
-    ax.set_xticks(range(len(BUCKET_EDGES)), bucket_labels(), rotation=45, ha="right")
-    ax.set_xlim(-0.3, len(BUCKET_EDGES) - 0.7)
-    ax.set_ylim(0.5 if metric_name == "AUROC" else 0.0, 1.02)
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.grid(True, linestyle="--", alpha=0.3)
-
-
 def save(fig: plt.Figure, stem: str, output_dir: Path) -> None:
-    """Watermark every output so synthetic previews cannot look like results."""
-    fig.text(0.5, 0.5, "MOCKUP", ha="center", va="center", rotation=25,
-             fontsize=64, color="#202020", alpha=0.12, zorder=100)
+    """Export a watermarked Pareto figure in both formats."""
     for extension in ("pdf", "png"):
-        fig.savefig(output_dir / f"{stem}.{extension}", dpi=300, bbox_inches="tight", facecolor="white")
+        save_performance_figure(fig, output_dir / f"{stem}.{extension}", has_header=False)
     plt.close(fig)
-
-
-def simple_figures(frame: pd.DataFrame, output_dir: Path) -> None:
-    for metric, low, high, name in (
-        ("roc_auc_boot_mean", "roc_auc_ci_low", "roc_auc_ci_high", "AUROC"),
-        ("pr_auc_boot_mean", "pr_auc_ci_low", "pr_auc_ci_high", "AUPRC"),
-    ):
-        style(False)
-        fig, ax = plt.subplots()
-        plot_axis(ax, frame, metric, low, high, name, confidence=False)
-        ax.set_xlabel("Model FLOPs")
-        ax.set_ylabel(name)
-        ax.set_title(f"Pareto Frontier: {name} vs Compute")
-        ax.legend()
-        fig.tight_layout()
-        save(fig, f"pareto_basic_{name.lower()}", output_dir)
-
-
-def bwh_combined(frame: pd.DataFrame, output_dir: Path) -> None:
-    style()
-    fig, axes = plt.subplots(1, 2, figsize=(7.0, 3.0))
-    bwh = frame[frame["data"].eq("BWH")]
-    for index, (metric, low, high, name) in enumerate((
-        ("roc_auc_boot_mean", "roc_auc_ci_low", "roc_auc_ci_high", "AUROC"),
-        ("pr_auc_boot_mean", "pr_auc_ci_low", "pr_auc_ci_high", "AUPRC"),
-    )):
-        plot_axis(axes[index], bwh, metric, low, high, name, confidence=True)
-        axes[index].set_title(f"{name} vs Compute", fontweight="bold")
-        axes[index].set_xlabel("Model FLOPs")
-        axes[index].legend(frameon=True, loc="lower right", fontsize=7)
-        axes[index].text(-0.2, 1.1, "ab"[index], transform=axes[index].transAxes,
-                         fontsize=10, fontweight="bold", va="top", ha="right")
-    fig.tight_layout()
-    save(fig, "pareto_with_ci", output_dir)
 
 
 def _budget_frontier(
@@ -195,10 +142,13 @@ def _budget_frontier(
     return frontier
 
 
-def all_models_bwh(
-    frame: pd.DataFrame, operations: pd.DataFrame, output_dir: Path
-) -> None:
-    """Plot all BWH candidates against operations and parameter count."""
+def make_figure(
+    frame: pd.DataFrame, operations: pd.DataFrame, *,
+    resource_column: str = "total_operations",
+    xlabel: str = "Model Complexity (# of Operations)",
+    figure=None, origin=(0.0, 0.0),
+) -> tuple[plt.Figure, tuple[plt.Axes, ...]]:
+    """Draw one two-metric Pareto figure standalone or within a composite."""
     candidates = prepare(frame[frame["data"].eq("BWH")]).merge(
         operations,
         on=["model", "label"],
@@ -215,87 +165,85 @@ def all_models_bwh(
         )
     candidates["total_operations"] = candidates["model_macs"]
 
+    style()
+    fig, axes = make_performance_figure(
+        ncols=2, left_margin=0.9, figure=figure, origin=origin,
+    )
     metrics = (
         ("roc_auc_boot_mean", "roc_auc_ci_low", "roc_auc_ci_high", "AUROC"),
         ("pr_auc_boot_mean", "pr_auc_ci_low", "pr_auc_ci_high", "AUPRC"),
     )
-    figure_specs = (
-        ("total_operations", "Model Operations", "Compute", "pareto_operations_bwh"),
-        ("model_params", "Model Parameters", "Model Size", "pareto_params_bwh"),
-    )
-
-    def plot_resource_row(
-        axes: np.ndarray,
-        resource_column: str,
-        xlabel: str,
-        title_suffix: str,
-    ) -> None:
-        for panel_index, (metric, low, high, name) in enumerate(metrics):
-            ax = axes[panel_index]
-            for group_name, group in candidates.groupby("group"):
-                color = COLORS[group_name]
-                ax.scatter(
-                    group[resource_column], group[metric],
-                    s=10, color=color, alpha=0.18, edgecolors="none", zorder=1,
-                )
-
-                frontier = _budget_frontier(group, metric, resource_column)
-                ax.fill_between(
-                    frontier[resource_column], frontier[low], frontier[high],
-                    color=color, alpha=0.15, edgecolor="none", zorder=3,
-                )
-                ax.plot(
-                    frontier[resource_column], frontier[metric], "-o",
-                    color=color, linewidth=1.8, markersize=4.5,
-                    markeredgecolor="white", markeredgewidth=0.5,
-                    markevery=np.flatnonzero(frontier["observed_frontier"]).tolist(),
-                    label=group_name.replace("+HR/HRV", "+ HR/HRV"), zorder=5,
-                )
-
-            ax.set_xscale("log")
-            ax.set_xlabel(xlabel, fontsize=11)
-            ax.tick_params(axis="x", labelsize=10)
-            ax.set_ylabel("")
-            ax.set_title(
-                f"{name} vs. {title_suffix}", fontweight="normal", pad=10
+    for panel_index, (metric, low, high, name) in enumerate(metrics):
+        ax = axes[panel_index]
+        for group_name, group in candidates.groupby("group"):
+            color = COLORS[group_name]
+            ax.scatter(
+                group[resource_column], group[metric],
+                s=24, color=color, alpha=0.35, edgecolors="none", zorder=1,
             )
-            ax.set_ylim(0.5 if name == "AUROC" else 0.0, 1.02)
-            ax.spines[["top", "right"]].set_visible(False)
-            ax.grid(True, which="both", linestyle="--", alpha=0.25)
-            ax.legend(frameon=True, loc="lower right", fontsize=9)
 
-    for resource_column, xlabel, title_suffix, output_stem in figure_specs:
-        style()
-        fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.2))
-        plot_resource_row(axes, resource_column, xlabel, title_suffix)
-        fig.tight_layout()
-        save(fig, output_stem, output_dir)
+            frontier = _budget_frontier(group, metric, resource_column)
+            ax.fill_between(
+                frontier[resource_column], frontier[low], frontier[high],
+                color=color, alpha=0.15, edgecolor="none", zorder=3,
+            )
+            ax.plot(
+                frontier[resource_column], frontier[metric], "-o",
+                color=color, linewidth=3.5, markersize=9,
+                markeredgecolor="white", markeredgewidth=0.7,
+                markevery=np.flatnonzero(frontier["observed_frontier"]).tolist(),
+                label=group_name, zorder=5,
+            )
 
-    style()
-    composite, composite_axes = plt.subplots(2, 2, figsize=(7.2, 6.4))
-    plot_resource_row(
-        composite_axes[0], "total_operations", "Model Operations", "Compute"
+        ax.set_xscale("log")
+        ax.xaxis.set_minor_locator(LogLocator(base=10, subs=np.arange(2, 10)))
+        ax.xaxis.set_minor_formatter(NullFormatter())
+        ax.tick_params(axis="x", which="minor", length=3)
+        ax.tick_params(axis="both", labelsize=20)
+        ax.set_ylabel(name, fontsize=20)
+        ax.set_ylim(0.5 if name == "AUROC" else 0.0, 1.02)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.set_axisbelow(True)
+        ax.grid(axis="both", which="major", color="#D8D8D8",
+                linestyle="--", linewidth=0.6)
+        ax.grid(axis="x", which="minor", color="#D8D8D8",
+                linestyle="--", linewidth=0.5, alpha=0.65)
+
+    handles = [Patch(facecolor=color, edgecolor="none", label=label.replace(" + ", "\n+ "))
+               for label, color in COLORS.items()]
+    center = (axes[0].get_position().x0 + axes[-1].get_position().x1) / 2
+    fig.supxlabel(
+        xlabel, x=center, y=panel_y(fig, FOOTER_Y, origin), va="center", fontsize=20,
     )
-    plot_resource_row(
-        composite_axes[1], "model_params", "Model Parameters", "Model Size"
+    legend = axes[0].legend(
+        handles=handles, loc="lower right", frameon=True,
+        facecolor="white", framealpha=1.0, edgecolor="#D8D8D8",
+        fontsize=20, handlelength=0.7, handleheight=0.7, handletextpad=0.5,
     )
-    composite.tight_layout(h_pad=2.0)
-    save(composite, "pareto_bwh", output_dir)
+    # Align the blue marker with the first line of its two-line label.
+    blue_marker = legend.legend_handles[0]
+    blue_marker.set_y(blue_marker.get_y() + 15)
+    panel_width = 0.9 + 2 * AXES_WIDTH + PANEL_GAP + 0.2
+    fig.text(
+        (origin[0] + panel_width / 2) / fig.get_figwidth(),
+        panel_y(fig, 0.5, origin), "MOCKUP",
+        ha="center", va="center", rotation=25, fontsize=64,
+        color="#CF737B", alpha=0.20, zorder=100, gid="pareto-watermark",
+    )
+    return fig, axes
 
 
-def six_panel(frame: pd.DataFrame, output_dir: Path, metric: str, low: str,
-              high: str, name: str) -> None:
-    style()
-    fig, axes = plt.subplots(3, 2, figsize=(8.5, 11))
-    for ax, dataset in zip(axes.flat, DATASETS):
-        plot_axis(ax, frame[frame["data"].eq(dataset)], metric, low, high, name, confidence=True)
-        ax.set_title(DATASET_NAMES[dataset], fontweight="bold", pad=12)
-        ax.set_ylabel(name)
-        ax.set_xlabel("Model FLOPs")
-    handles, labels = axes.flat[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=2, frameon=False, bbox_to_anchor=(0.5, 0.99))
-    fig.subplots_adjust(top=0.93, bottom=0.08, hspace=0.6, wspace=0.4)
-    save(fig, f"combined_pareto_{name.lower()}_6_panels", output_dir)
+def all_models_bwh(
+    frame: pd.DataFrame, operations: pd.DataFrame, output_dir: Path
+) -> None:
+    """Export the main, operations, and RAM-labeled mockup variants."""
+    for resource_column, xlabel, stem in (
+        ("total_operations", "Model Complexity (# of Operations)", "pareto_main_bwh"),
+        ("total_operations", "Operations", "pareto_operations_bwh"),
+        ("model_params", "Peak Consumed RAM", "pareto_parameters_bwh"),
+    ):
+        fig, _ = make_figure(frame, operations, resource_column=resource_column, xlabel=xlabel)
+        save(fig, stem, output_dir)
 
 
 def main() -> None:
@@ -305,11 +253,7 @@ def main() -> None:
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     frame, operations = mockup_data(args.seed)
-    simple_figures(frame, args.output_dir)
-    bwh_combined(frame, args.output_dir)
     all_models_bwh(frame, operations, args.output_dir)
-    six_panel(frame, args.output_dir, "roc_auc_boot_mean", "roc_auc_ci_low", "roc_auc_ci_high", "AUROC")
-    six_panel(frame, args.output_dir, "pr_auc_boot_mean", "pr_auc_ci_low", "pr_auc_ci_high", "AUPRC")
 
 
 if __name__ == "__main__":
